@@ -1,0 +1,209 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - if: runner.os == 'Windows'
+        run: cargo test --locked --offline
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libspandsp2t64
+          version="$(dpkg-query -W -f='${Version}' libspandsp2t64)"
+          case "$version" in 0.0.6*) ;; *) exit 1 ;; esac
+          export OPENFAX_SPANDSP_006="$(dpkg -L libspandsp2t64 | sed -n '/\/libspandsp\.so\.2$/p')"
+          test -f "$OPENFAX_SPANDSP_006"
+          cargo test --locked --offline -- --include-ignored
+      - run: cargo build --locked --offline --release
+  desktop:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/build-spandsp.sh --fetch-only target/native
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: curl make xz mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          printf 'OPENFAX_NATIVE_BASH=%s\n' "$(cygpath -am /usr/bin/bash.exe)" >> "$GITHUB_ENV"
+          windres="$MINGW_PREFIX/bin/windres.exe"
+          test -x "$windres"
+          printf 'WINDRES=%s\n' "$(cygpath -am "$windres")" >> "$GITHUB_ENV"
+          bash scripts/build-spandsp.sh --fetch-only target/native
+          rustup target add x86_64-pc-windows-gnu
+      - run: cargo fetch --locked
+      - run: cargo fetch --locked --manifest-path desktop/Cargo.toml
+      - run: cargo fmt --check --manifest-path desktop/Cargo.toml
+      - if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked --offline --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --offline --features static-spandsp -- --include-ignored
+          cargo test --locked --offline --manifest-path desktop/Cargo.toml
+          cargo build --locked --offline --release --manifest-path desktop/Cargo.toml
+          cargo build --locked --offline --release --features static-spandsp --bin OpenFax
+          for binary in desktop/target/release/OpenFax-Desktop target/release/OpenFax; do
+            imports="$(readelf -d "$binary")"
+            if grep -Ei 'NEEDED.*lib(tiff|spandsp)' <<< "$imports"; then exit 1; fi
+          done
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --offline --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --offline --target x86_64-pc-windows-gnu --features static-spandsp -- --include-ignored
+          cargo test --locked --offline --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml
+          cargo build --locked --offline --release --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml
+          cargo build --locked --offline --release --target x86_64-pc-windows-gnu --features static-spandsp --bin OpenFax
+          for binary in desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe target/x86_64-pc-windows-gnu/release/OpenFax.exe; do
+            imports="$(objdump -p "$binary")"
+            if grep -Ei 'DLL Name:.*(tiff|spandsp|jpeg|zlib|libgcc_s)' <<< "$imports"; then exit 1; fi
+          done
+          imports="$(objdump -p desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe)"
+          # The Windows shell reads the RT_GROUP_ICON resource (14) from the executable.
+          grep -Eiq 'Entry: ID: 0x0*e, Value:' <<< "$imports"
+      - name: Start the Windows desktop with software graphics
+        if: runner.os == 'Windows'
+        env:
+          OPENFAX_WINDOWS_RENDERER: software
+        run: |
+          $binary = 'desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe'
+          $app = Start-Process $binary -ArgumentList '--startup-smoke-test' -PassThru
+          if (-not $app.WaitForExit(30000)) {
+            $app.Kill()
+            throw 'OpenFax desktop startup timed out'
+          }
+          Get-Content (Join-Path $env:LOCALAPPDATA 'openfax/startup.log')
+          if ($app.ExitCode -ne 0) {
+            throw "OpenFax desktop startup failed with exit code $($app.ExitCode)"
+          }
+      - name: Stage and verify Linux release assets
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/stage-release.sh linux target/release-assets
+          target/release-assets/OpenFax --version
+          OPENFAX_RELEASE_ASSETS_DIR="$PWD/target/release-assets" cargo test --locked --offline \
+            --manifest-path desktop/Cargo.toml staged_desktop_asset_matches_release_contract -- --ignored
+      - name: Package locked sources and third-party notices
+        if: runner.os == 'Linux' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        run: bash scripts/package-source.sh target/release-assets
+      - name: Stage and verify Windows release assets
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          bash scripts/stage-release.sh windows target/release-assets
+          target/release-assets/OpenFax.exe --version
+          OPENFAX_RELEASE_ASSETS_DIR="$(cygpath -aw target/release-assets)" cargo test --locked --offline \
+            --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml staged_desktop_asset_matches_release_contract -- --ignored
+      - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openfax-build-${{ runner.os }}
+          path: target/release-assets/
+          if-no-files-found: error
+  package:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    needs: [test, desktop]
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify release versions and channel
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          core="$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "openfax") | .version')"
+          desktop="$(cargo metadata --locked --offline --no-deps --format-version 1 --manifest-path desktop/Cargo.toml | jq -er '.packages[] | select(.name == "openfax-desktop") | .version')"
+          if [[ "$core" != "$desktop" || ( -n "$TAG" && "$TAG" != "v$core" ) ]]; then
+            echo "Tag $TAG must match both Cargo package versions (core $core, desktop $desktop)" >&2
+            exit 1
+          fi
+          echo "version=$core" >> "$GITHUB_OUTPUT"
+          if [[ -z "$TAG" ]]; then
+            echo 'channel=rehearsal' >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-preview\.[1-9][0-9]*$ ]]; then
+            echo 'channel=preview' >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'channel=stable' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Expected a stable vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-preview.N tag' >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: openfax-build-*
+          path: target/release-package
+          merge-multiple: true
+      - name: Assemble checksummed release package
+        working-directory: target/release-package
+        env:
+          CHANNEL: ${{ steps.version.outputs.channel }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            printf 'Version: %s\nRef: %s\nCommit: %s\nChannel: %s\n' "$VERSION" "$GITHUB_REF" "$(git rev-parse HEAD)" "$CHANNEL"
+            printf 'CI: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            rustc --version
+          } > BUILDINFO.txt
+          sha256sum OpenFax-Desktop OpenFax-Desktop.exe \
+            OpenFax OpenFax.exe \
+            openfax-source.tar.gz openfax-native-sources.tar.gz openfax-notices.tar.gz \
+            BUILDINFO.txt > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openfax-release-package
+          path: target/release-package/
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openfax-release-package
+      - name: Draft release for maintainer review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          CHANNEL: ${{ needs.package.outputs.channel }}
+        run: |
+          sha256sum --strict --check SHA256SUMS
+          assets=(OpenFax-Desktop OpenFax-Desktop.exe
+            OpenFax OpenFax.exe
+            openfax-source.tar.gz openfax-native-sources.tar.gz openfax-notices.tar.gz BUILDINFO.txt)
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "OpenFax $TAG")
+          case "$CHANNEL" in
+            preview) flags+=(--prerelease) ;;
+            stable) ;;
+            *) echo "Unexpected publication channel: $CHANNEL" >&2; exit 1 ;;
+          esac
+          gh release create "$TAG" "${flags[@]}" "${assets[@]}" SHA256SUMS

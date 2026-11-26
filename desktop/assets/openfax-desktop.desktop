@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=OpenFax
+Exec=OpenFax-Desktop
+Icon=openfax-desktop
+Terminal=false
+Categories=Office;

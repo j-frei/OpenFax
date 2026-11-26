@@ -1,0 +1,12 @@
+/target/
+/desktop/target/
+/.agents/
+/.aws/
+/.codex/
+
+# Local profiles and fax data
+settings.json
+settings.json.lock
+/config.json
+/desktop/config.json
+/fax-archives/

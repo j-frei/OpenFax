@@ -1,0 +1,32 @@
+[package]
+name = "openfax-desktop"
+version = "0.2.0-preview.1"
+edition = "2021"
+rust-version = "1.92.0"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "OpenFax-Desktop"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+openfax = { path = "..", features = ["static-spandsp"] }
+rfd = "=0.15.4"
+tempfile = "3.27.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls-webpki-roots"] }
+semver = "=1.0.28"
+sha2 = "0.11.0"
+getrandom = "=0.4.3"
+keyring-core = "=1.1.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "=1.1.0", default-features = false }
+eframe = { version = "=0.32.3", default-features = false, features = ["wgpu"] }
+wgpu = { version = "=25.0.2", default-features = false, features = ["dx12"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
