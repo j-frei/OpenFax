@@ -1,15 +1,15 @@
 # Production readiness
 
-The preview targets Windows and Linux x86-64 on a trusted network. SIP uses UDP, with RTP for G.711 and UDPTL for T.38. [Live and simulated test results](design.md#initial-hardware-fax-attempts) describe the verified scope.
+OpenFax targets Windows and Linux x86-64 on a trusted network. SIP uses UDP, with RTP for G.711 and UDPTL for T.38. [Live and simulated test results](design.md#initial-hardware-fax-attempts) describe the verified scope.
 
-## Publish a preview
+## Publish a release
 
-- Run the [CI workflow](../.github/workflows/ci.yml) on a clean commit. Use **Run workflow** to rehearse packaging without creating a release.
+- After a successful push to `main` or a manual run, download `openfax-release-package` from the run's **Artifacts** section. It contains both platforms' binaries, locked sources, notices, and checksums. [GitHub Actions](https://github.com/j-frei/OpenFax/actions/workflows/ci.yml)
 - Test the portable builds on clean Windows and Linux installations. Exercise startup, file selection, report opening, and credential storage.
 - Verify `SHA256SUMS`, `BUILDINFO.txt`, and an offline build from the packaged source. Confirm the assets exclude local profiles and fax data and include the [third-party notices](../third-party/README.md).
-- Push a preview tag matching both Cargo package versions, such as `v0.2.0-preview.1`. Review the CI draft before publishing it as a pre-release. Install previews manually. The desktop updater follows stable releases.
+- Push a tag matching both Cargo package versions, such as `v0.3.0`. Review the CI draft before publishing. Preview tags such as `v0.2.0-preview.1` produce pre-releases for manual installation. The desktop updater follows stable releases.
 
-## Before a stable release
+## Follow-up qualification
 
 - Retest multi-page G.711 and audio-first T.38 with an independent ECM-capable receiver. Check busy calls, interruption, resolution fallback, received page quality, and report fidelity.
 - Persist sanitized events during calls and make incomplete archives recoverable without redialing. Verify recovery after process termination, full disks, and failed writes. Test archive permissions, backup, and restore.

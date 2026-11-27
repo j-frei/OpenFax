@@ -415,10 +415,20 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let stable = select_release(remote(&stable, false), &preview, DEFAULT_REPO, asset)
+        let offered = select_release(remote(&stable, false), &preview, DEFAULT_REPO, asset)
             .unwrap()
             .expect("stable update offered to a preview at the same version");
-        copy_checked(bytes.as_slice(), io::sink(), stable.size, &stable.digest).unwrap();
+        let installed_preview = Version::parse("0.2.0-preview.1").unwrap();
+        let upgrade = select_release(
+            remote(&stable, false),
+            &installed_preview,
+            DEFAULT_REPO,
+            asset,
+        )
+        .unwrap()
+        .expect("stable update offered to the first preview");
+        assert_eq!(upgrade.version, offered.version);
+        copy_checked(bytes.as_slice(), io::sink(), upgrade.size, &upgrade.digest).unwrap();
     }
 
     #[test]

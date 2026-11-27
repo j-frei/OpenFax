@@ -107,7 +107,9 @@ jobs:
           OPENFAX_RELEASE_ASSETS_DIR="$PWD/target/release-assets" cargo test --locked --offline \
             --manifest-path desktop/Cargo.toml staged_desktop_asset_matches_release_contract -- --ignored
       - name: Package locked sources and third-party notices
-        if: runner.os == 'Linux' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        if: >-
+          runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
         run: bash scripts/package-source.sh target/release-assets
       - name: Stage and verify Windows release assets
         if: runner.os == 'Windows'
@@ -117,14 +119,18 @@ jobs:
           target/release-assets/OpenFax.exe --version
           OPENFAX_RELEASE_ASSETS_DIR="$(cygpath -aw target/release-assets)" cargo test --locked --offline \
             --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml staged_desktop_asset_matches_release_contract -- --ignored
-      - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+      - if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: openfax-build-${{ runner.os }}
           path: target/release-assets/
           if-no-files-found: error
   package:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
     needs: [test, desktop]
     runs-on: ubuntu-24.04
     outputs:
@@ -136,7 +142,7 @@ jobs:
       - name: Verify release versions and channel
         id: version
         env:
-          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           core="$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "openfax") | .version')"
           desktop="$(cargo metadata --locked --offline --no-deps --format-version 1 --manifest-path desktop/Cargo.toml | jq -er '.packages[] | select(.name == "openfax-desktop") | .version')"

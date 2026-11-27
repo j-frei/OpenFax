@@ -10,7 +10,7 @@ Disclosure: This project is AI-generated with Codex.
 
 ## Get started
 
-Download `OpenFax-Desktop` or `OpenFax` from the [GitHub releases](https://github.com/j-frei/OpenFax/releases). The Windows binaries end in `.exe`. On Linux, make the downloaded binary executable with `chmod +x`.
+Download `OpenFax-Desktop` or `OpenFax` from the [GitHub releases](https://github.com/j-frei/OpenFax/releases), or sign in to GitHub and download `openfax-release-package` from the **Artifacts** section of a successful [CI run on `main`](https://github.com/j-frei/OpenFax/actions/workflows/ci.yml?query=branch%3Amain). The Windows binaries end in `.exe`. On Linux, make the downloaded binary executable with `chmod +x`.
 
 In the desktop app, add a SIP sending profile in **Settings**, then choose a PDF, enter the destination number, and preview the pages before sending. Reports are available in **History**. For CLI commands, run `OpenFax --help`.
 
