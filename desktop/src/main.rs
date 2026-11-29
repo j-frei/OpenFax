@@ -13,7 +13,7 @@ use openfax::archive::{ArchivedResult, Language, ReportStyle};
 use openfax::document::{
     self, Imprint, PageImprint, PreparedRaster, Resolution, ResolutionPreference,
 };
-use openfax::sip::{parse_registrar, CallOptions};
+use openfax::sip::{check_registration, parse_registrar, CallOptions, RegistrationCheck};
 use openfax::workflow::{self, Cancellation, Progress, SendError, SendPresentation};
 use openfax::Outcome;
 use route::Route;
@@ -72,6 +72,45 @@ enum Screen {
     Send,
     History,
     Settings,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum ProfileTab {
+    Connection,
+    Templates,
+    Appearance,
+}
+
+#[derive(Default)]
+enum ConnectionTest {
+    #[default]
+    Idle,
+    Running {
+        stale: bool,
+    },
+    Finished(io::Result<RegistrationCheck>),
+}
+
+impl ConnectionTest {
+    fn running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+
+    fn invalidate(&mut self) {
+        *self = if self.running() {
+            Self::Running { stale: true }
+        } else {
+            Self::Idle
+        };
+    }
+
+    fn finish(&mut self, result: io::Result<RegistrationCheck>) {
+        *self = if matches!(self, Self::Running { stale: false }) {
+            Self::Finished(result)
+        } else {
+            Self::Idle
+        };
+    }
 }
 
 #[derive(Clone)]
@@ -133,6 +172,7 @@ impl Attempt {
 enum WorkerEvent {
     PasswordsLoaded(local::Settings, bool),
     SettingsSaved(io::Result<(local::Settings, bool)>),
+    ConnectionTestFinished(io::Result<RegistrationCheck>),
     UpdateChecked(Result<Option<update::Release>, String>),
     UpdateReady(io::Result<std::process::ChildStdin>),
     Prepared(u64, Result<FaxDocument, String>),
@@ -173,6 +213,8 @@ struct Desktop {
     settings: local::Settings,
     endpoint: Option<usize>,
     edit_endpoint: Option<usize>,
+    profile_tab: ProfileTab,
+    connection_test: ConnectionTest,
     settings_notice: Option<String>,
     loading_passwords: bool,
     saving_settings: bool,
@@ -262,6 +304,8 @@ impl Desktop {
             settings,
             endpoint: None,
             edit_endpoint: None,
+            profile_tab: ProfileTab::Connection,
+            connection_test: ConnectionTest::default(),
             settings_notice: None,
             loading_passwords: false,
             saving_settings: false,
@@ -388,10 +432,7 @@ impl Desktop {
         let path = self.source.clone()?;
         let mut imprint = self.effective_imprint(dial_digits(&self.recipient).unwrap_or_default());
         if self.screen == Screen::Settings {
-            if let Some(endpoint) = self
-                .edit_endpoint
-                .and_then(|i| self.settings.endpoints.get(i))
-            {
+            if let Some(endpoint) = self.edited_endpoint() {
                 imprint.template = endpoint.imprint.clone();
                 imprint.device_name = endpoint.name.clone();
             }
@@ -496,6 +537,38 @@ impl Desktop {
             .and_then(|index| self.settings.endpoints.get(index))
     }
 
+    fn edited_endpoint(&self) -> Option<&local::Endpoint> {
+        self.edit_endpoint
+            .and_then(|index| self.settings.endpoints.get(index))
+    }
+
+    fn can_test_connection(&self) -> bool {
+        !self.connection_test.running()
+            && !self.running()
+            && !self.loading_passwords
+            && !self.saving_settings
+            && !self.updater.installing()
+            && self.edited_endpoint().is_some_and(endpoint_configured)
+    }
+
+    fn test_connection(&mut self, ctx: &egui::Context) {
+        if !self.can_test_connection() {
+            return;
+        }
+        let endpoint = self.edited_endpoint().expect("validated profile");
+        let registrar = parse_registrar(&endpoint.host).expect("validated registrar");
+        let username = endpoint.username.clone();
+        let password = endpoint.password.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.connection_test = ConnectionTest::Running { stale: false };
+        std::thread::spawn(move || {
+            let result = check_registration(registrar, &username, &password);
+            let _ = tx.send(WorkerEvent::ConnectionTestFinished(result));
+            ctx.request_repaint();
+        });
+    }
+
     fn request_abort(&mut self, close: bool) {
         if let Some(cancel) = &self.cancellation {
             cancel.request();
@@ -511,6 +584,9 @@ impl Desktop {
     }
 
     fn send_blocker(&self) -> Option<&'static str> {
+        if self.connection_test.running() {
+            return Some("Waiting for the connection test to finish.");
+        }
         if self.source.is_none() || self.picker_open {
             return Some("Choose a PDF to send.");
         }
@@ -811,6 +887,7 @@ impl Desktop {
                         ),
                     });
                 }
+                WorkerEvent::ConnectionTestFinished(result) => self.connection_test.finish(result),
                 WorkerEvent::UpdateChecked(result) => self.updater.checked(result),
                 WorkerEvent::UpdateReady(result) => self.updater.prepared(result),
                 WorkerEvent::Prepared(generation, result) => {
@@ -1089,6 +1166,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn connection_test_discards_a_stale_result_after_cleanup_finishes() {
+        let mut state = ConnectionTest::Running { stale: false };
+        state.invalidate();
+        assert!(state.running());
+        state.finish(Err(io::Error::other("test result for the old profile")));
+        assert!(matches!(state, ConnectionTest::Idle));
+
+        state = ConnectionTest::Running { stale: false };
+        state.finish(Err(io::Error::other("current test result")));
+        assert!(matches!(state, ConnectionTest::Finished(Err(_))));
+        state.invalidate();
+        assert!(matches!(state, ConnectionTest::Idle));
+    }
+
+    #[test]
+    fn connection_test_uses_the_profile_being_edited_and_blocks_a_send_while_running() {
+        let settings: local::Settings = serde_json::from_str(
+            r#"{"version":"0.3.1","endpoints":[{},{"host":"192.0.2.1","username":"fax"}]}"#,
+        )
+        .unwrap();
+        let mut desktop = Desktop::with_settings(&egui::Context::default(), settings, None);
+        desktop.settings.endpoints[1].password = "session-password".into();
+        assert!(!desktop.can_test_connection());
+        desktop.edit_endpoint = Some(1);
+        assert!(desktop.can_test_connection());
+        assert_eq!(desktop.endpoint, Some(0));
+        desktop.connection_test = ConnectionTest::Running { stale: false };
+        assert!(!desktop.can_test_connection());
+        assert_eq!(
+            desktop.send_blocker(),
+            Some("Waiting for the connection test to finish.")
+        );
+    }
+
+    #[test]
     fn preview_keeps_ink_between_sample_points_and_across_byte_boundaries() {
         // A one-pixel rule on the second line and two pels around x=8.
         let pixels = [0, 0, 0xff, 0xff, 0x01, 0x80, 0, 0];
@@ -1265,6 +1377,7 @@ mod tests {
     fn opens_with_the_first_sip_device_and_ignores_plaintext_passwords() {
         let ctx = egui::Context::default();
         let settings: local::Settings = serde_json::from_str(r#"{
+            "version":"0.3.0",
             "endpoints": [
                 {"name":"Removed","protocol":"capi","route":"capi"},
                 {"name":"Office","protocol":"sip","host":"192.0.2.1","username":"fax","password":"example-password"}

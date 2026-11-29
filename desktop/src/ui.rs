@@ -1,7 +1,7 @@
 use crate::local::Endpoint;
 use crate::{
-    dial_digits, endpoint_configured, Attempt, DeleteRequest, Desktop, FaxDocument, HistoryEntry,
-    Picker, Screen,
+    dial_digits, endpoint_configured, Attempt, ConnectionTest, DeleteRequest, Desktop, FaxDocument,
+    HistoryEntry, Picker, ProfileTab, Screen,
 };
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, CornerRadius, Frame, Image, Margin, RichText,
@@ -17,7 +17,9 @@ const PRIMARY_ACTION: Color32 = Color32::from_rgb(23, 99, 79);
 const DESTRUCTIVE_ACTION: Color32 = Color32::from_rgb(127, 61, 34);
 const SIDEBAR: Color32 = Color32::from_rgb(19, 43, 39);
 const SIDEBAR_LIGHT: Color32 = Color32::from_rgb(207, 228, 216);
+const SIDEBAR_MUTED: Color32 = Color32::from_rgb(156, 183, 169);
 const SIDEBAR_HIGHLIGHT: Color32 = Color32::from_rgb(43, 83, 71);
+const PROFILE_COLUMN_WIDTH: f32 = 190.0;
 
 pub fn configure(ctx: &egui::Context) {
     ctx.options_mut(|options| {
@@ -47,6 +49,13 @@ impl Desktop {
                         self.navigation(ui, false);
                     });
                 });
+            egui::TopBottomPanel::bottom("version")
+                .frame(
+                    Frame::new()
+                        .fill(SIDEBAR)
+                        .inner_margin(Margin::symmetric(16, 5)),
+                )
+                .show(ctx, |ui| self.version_footer(ui));
         } else {
             egui::SidePanel::left("navigation")
                 .exact_width(216.0)
@@ -55,6 +64,9 @@ impl Desktop {
                     self.brand(ui);
                     ui.add_space(39.0);
                     self.navigation(ui, true);
+                    ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+                        self.version_footer(ui);
+                    });
                 });
         }
 
@@ -66,22 +78,31 @@ impl Desktop {
             )
             .show(ctx, |ui| {
                 ui.set_max_width(ui.available_width().min(1150.0));
-                if self.screen == Screen::Send {
-                    self.send_screen(ui);
-                } else {
-                    ScrollArea::vertical()
-                        .id_salt(("screen", self.screen == Screen::History))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if self.screen == Screen::History {
-                                self.history_screen(ui);
-                            } else {
-                                self.settings_screen(ui);
-                            }
-                        });
+                match self.screen {
+                    Screen::Send => self.send_screen(ui),
+                    Screen::Settings => self.settings_screen(ui),
+                    Screen::History => {
+                        ScrollArea::vertical()
+                            .id_salt("history")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.history_screen(ui))
+                            .inner
+                    }
                 }
             });
         self.render_enlarged_preview(ctx);
+    }
+
+    fn version_footer(&self, ui: &mut Ui) {
+        let version = format!(
+            "v{} · {}",
+            env!("CARGO_PKG_VERSION"),
+            self.update_channel_label()
+        );
+        ui.add(
+            egui::Label::new(RichText::new(&version).size(12.0).color(SIDEBAR_MUTED)).truncate(),
+        )
+        .on_hover_text(version);
     }
 
     fn brand(&self, ui: &mut Ui) {
@@ -475,110 +496,227 @@ impl Desktop {
 
     fn settings_screen(&mut self, ui: &mut Ui) {
         let lang = self.language();
-        screen_header(
-            ui,
-            tr(lang, "Settings"),
-            tr(
-                lang,
-                "Configure sending profiles, language, and the archive report.",
-            ),
-        );
-        if self.source.is_some() && ui.available_width() >= 740.0 {
-            let document = self.document.clone();
-            ui.columns(2, |columns| {
-                self.settings_form(&mut columns[0], lang);
-                self.preview_card(&mut columns[1], document.as_ref());
+        let save = egui::TopBottomPanel::bottom("settings-actions")
+            .resizable(false)
+            .frame(
+                card(ui)
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .outer_margin(Margin {
+                        top: 8,
+                        ..Margin::ZERO
+                    }),
+            )
+            .show_inside(ui, |ui| self.settings_actions(ui, lang))
+            .inner;
+        ScrollArea::vertical()
+            .id_salt("settings")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                screen_header(
+                    ui,
+                    tr(lang, "Settings"),
+                    tr(
+                        lang,
+                        "Configure sending profiles, language, and the archive report.",
+                    ),
+                );
+                if self.source.is_some() && ui.available_width() >= 740.0 {
+                    let document = self.document.clone();
+                    ui.columns(2, |columns| {
+                        self.settings_form(&mut columns[0], lang);
+                        self.preview_card(&mut columns[1], document.as_ref());
+                    });
+                } else {
+                    self.settings_form(ui, lang);
+                }
             });
-        } else {
-            self.settings_form(ui, lang);
+        if save {
+            self.save_settings(ui.ctx());
         }
+    }
+
+    fn settings_profiles(&mut self, ui: &mut Ui, lang: Language) {
+        full_width(ui);
+        heading(ui, tr(lang, "SIP sending profiles"));
+        let previous_profile = self.edit_endpoint;
+        ui.horizontal_wrapped(|ui| {
+            let selected = self
+                .edit_endpoint
+                .and_then(|i| self.settings.endpoints.get(i));
+            ComboBox::from_id_salt("edit-endpoint")
+                .width(ui.available_width().min(250.0))
+                .selected_text(
+                    selected.map_or(tr(lang, "Select a sending profile"), endpoint_label),
+                )
+                .show_ui(ui, |ui| {
+                    for (index, endpoint) in self.settings.endpoints.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.edit_endpoint,
+                            Some(index),
+                            endpoint_label(endpoint),
+                        );
+                    }
+                });
+            if ui.button(tr(lang, "Add sending profile")).clicked() {
+                self.edit_endpoint = Some(self.settings.endpoints.len());
+                self.profile_tab = ProfileTab::Connection;
+                self.settings
+                    .endpoints
+                    .push(Endpoint::new_sip(tr(lang, "New sending profile")));
+                if self.endpoint.is_none() {
+                    self.select_endpoint(self.edit_endpoint);
+                }
+            }
+        });
+        if self.edit_endpoint != previous_profile {
+            self.connection_test.invalidate();
+        }
+
+        let Some(index) = self.edit_endpoint else {
+            return;
+        };
+        let Some(endpoint) = self.settings.endpoints.get_mut(index) else {
+            return;
+        };
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (tab, label) in [
+                (ProfileTab::Connection, tr(lang, "Connection")),
+                (ProfileTab::Templates, tr(lang, "Header and footer")),
+                (ProfileTab::Appearance, tr(lang, "Print appearance")),
+            ] {
+                ui.selectable_value(&mut self.profile_tab, tab, label);
+            }
+        });
+        ui.separator();
+        let changed = ui
+            .push_id((index, self.profile_tab), |ui| {
+                match self.profile_tab {
+                    ProfileTab::Connection => return profile_connection_fields(ui, lang, endpoint),
+                    ProfileTab::Templates => imprint_templates(ui, lang, &mut endpoint.imprint),
+                    ProfileTab::Appearance => imprint_appearance(ui, lang, &mut endpoint.imprint),
+                }
+                false
+            })
+            .inner;
+        if self.profile_tab != ProfileTab::Connection {
+            return;
+        }
+        if changed {
+            self.connection_test.invalidate();
+        }
+        self.connection_test_controls(ui, lang);
+        ui.separator();
+        let endpoint = &mut self.settings.endpoints[index];
+        let previous_route = endpoint.route;
+        ui.push_id(index, |ui| {
+            route_picker(ui, lang, "device-route", &mut endpoint.route);
+        });
+        if self.endpoint == Some(index) && endpoint.route != previous_route {
+            self.route = endpoint.route;
+        }
+        ui.add_space(6.0);
+        let palette = Palette::of(ui);
+        let remove =
+            Button::new(RichText::new(tr(lang, "Remove sending profile")).color(palette.danger))
+                .fill(palette.danger_fill)
+                .stroke(Stroke::new(1.0, palette.danger));
+        if ui.add(remove).clicked() {
+            self.connection_test.invalidate();
+            self.settings.endpoints.remove(index);
+            self.edit_endpoint = None;
+            if self.endpoint == Some(index) {
+                let replacement = (!self.settings.endpoints.is_empty()).then_some(0);
+                self.select_endpoint(replacement);
+            } else if let Some(selected) =
+                self.endpoint.as_mut().filter(|selected| **selected > index)
+            {
+                *selected -= 1;
+            }
+        }
+    }
+
+    fn connection_test_controls(&mut self, ui: &mut Ui, lang: Language) {
+        ui.horizontal_wrapped(|ui| {
+            let test = ui.add_enabled(
+                self.can_test_connection(),
+                Button::new(tr(lang, "Test connection")),
+            );
+            let test = if self.edited_endpoint().is_some_and(endpoint_configured) {
+                test.on_hover_text(tr(lang, "Checks SIP registration with the current credentials."))
+            } else {
+                test.on_disabled_hover_text(tr(lang, "Enter a valid registrar address, SIP username, and password to test the connection."))
+            };
+            if test.clicked() {
+                self.test_connection(ui.ctx());
+            }
+            if self.connection_test.running() {
+                ui.spinner();
+                supporting(ui, tr(lang, "Testing SIP registration…"));
+            }
+        });
+        match &self.connection_test {
+            ConnectionTest::Finished(Ok(check)) => {
+                let message = format!(
+                    "{} {} · {}",
+                    tr(lang, "SIP registration confirmed at"),
+                    check.registrar,
+                    tr(lang, "Temporary contact removed"),
+                );
+                ui.colored_label(Palette::of(ui).accent, message);
+            }
+            ConnectionTest::Finished(Err(error)) => {
+                ui.colored_label(Palette::of(ui).danger, tr(lang, "Connection test failed."));
+                supporting(ui, error.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    fn settings_actions(&self, ui: &mut Ui, lang: Language) -> bool {
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                let enabled = !self.running()
+                    && !self.loading_passwords
+                    && !self.saving_settings
+                    && !self.picker_open;
+                let save = Button::new(
+                    RichText::new(tr(lang, "Save settings"))
+                        .color(Color32::WHITE)
+                        .strong(),
+                )
+                .fill(PRIMARY_ACTION);
+                let clicked = ui.add_enabled(enabled, save).clicked();
+                if let Ok(path) = crate::local::settings_path() {
+                    ui.vertical(|ui| {
+                        supporting(ui, tr(lang, "Settings file"));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(path_label(&path)).color(Palette::of(ui).muted),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+                }
+                clicked
+            })
+            .inner;
+        if self.loading_passwords {
+            supporting(ui, tr(lang, "Loading SIP passwords…"));
+        } else if self.saving_settings {
+            supporting(ui, tr(lang, "Saving settings…"));
+        } else if let Some(notice) = &self.settings_notice {
+            supporting(ui, notice);
+        }
+        save
     }
 
     fn settings_form(&mut self, ui: &mut Ui, lang: Language) {
         ui.add_enabled_ui(
             !self.running() && !self.loading_passwords && !self.saving_settings,
             |ui| {
-                card(ui).show(ui, |ui| {
-                    full_width(ui);
-                    heading(ui, tr(lang, "SIP sending profiles"));
-                    let selected = self
-                        .edit_endpoint
-                        .and_then(|i| self.settings.endpoints.get(i));
-                    ComboBox::from_id_salt("edit-endpoint")
-                        .width(ui.available_width().min(420.0))
-                        .selected_text(
-                            selected.map_or(tr(lang, "Select a sending profile"), endpoint_label),
-                        )
-                        .show_ui(ui, |ui| {
-                            for (index, endpoint) in self.settings.endpoints.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut self.edit_endpoint,
-                                    Some(index),
-                                    endpoint_label(endpoint),
-                                );
-                            }
-                        });
-                    if ui.button(tr(lang, "Add sending profile")).clicked() {
-                        self.edit_endpoint = Some(self.settings.endpoints.len());
-                        self.settings
-                            .endpoints
-                            .push(Endpoint::new_sip(tr(lang, "New sending profile")));
-                        if self.endpoint.is_none() {
-                            self.select_endpoint(self.edit_endpoint);
-                        }
-                    }
-                    if let Some(index) = self.edit_endpoint {
-                        if let Some(endpoint) = self.settings.endpoints.get_mut(index) {
-                            text_field(
-                                ui,
-                                tr(lang, "Sending profile name"),
-                                &mut endpoint.name,
-                                false,
-                            );
-                            text_field(
-                                ui,
-                                tr(lang, "Registrar IP (optional port)"),
-                                &mut endpoint.host,
-                                false,
-                            );
-                            text_field(ui, tr(lang, "SIP username"), &mut endpoint.username, false);
-                            let password = text_field(
-                                ui,
-                                tr(lang, "SIP password"),
-                                &mut endpoint.password,
-                                true,
-                            );
-                            endpoint.password_changed |= password.changed();
-                            ui.checkbox(
-                                &mut endpoint.session_only,
-                                tr(lang, "Keep SIP password for this session only"),
-                            );
-                            supporting(
-                                ui,
-                                tr(lang, "Saved passwords go in the system credential store."),
-                            );
-                            let previous_route = endpoint.route;
-                            route_picker(ui, lang, "device-route", &mut endpoint.route);
-                            if self.endpoint == Some(index) && endpoint.route != previous_route {
-                                self.route = endpoint.route;
-                            }
-                            imprint_fields(ui, lang, &mut endpoint.imprint);
-                        }
-                        if ui.button(tr(lang, "Remove sending profile")).clicked() {
-                            self.settings.endpoints.remove(index);
-                            self.edit_endpoint = None;
-                            if self.endpoint == Some(index) {
-                                let replacement =
-                                    (!self.settings.endpoints.is_empty()).then_some(0);
-                                self.select_endpoint(replacement);
-                            } else if let Some(selected) =
-                                self.endpoint.as_mut().filter(|selected| **selected > index)
-                            {
-                                *selected -= 1;
-                            }
-                        }
-                    }
-                });
+                card(ui).show(ui, |ui| self.settings_profiles(ui, lang));
                 ui.add_space(12.0);
                 card(ui).show(ui, |ui| {
                     full_width(ui);
@@ -632,33 +770,8 @@ impl Desktop {
                     full_width(ui);
                     self.render_update_settings(ui);
                 });
-                ui.add_space(12.0);
-                if ui
-                    .add_enabled(!self.picker_open, Button::new(tr(lang, "Save settings")))
-                    .clicked()
-                {
-                    self.save_settings(ui.ctx());
-                }
-                if let Ok(path) = crate::local::settings_path() {
-                    supporting(ui, tr(lang, "Settings file"));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(path_label(&path)).color(Palette::of(ui).muted),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
-                }
-                if let Some(notice) = &self.settings_notice {
-                    supporting(ui, notice);
-                }
             },
         );
-        if self.loading_passwords {
-            supporting(ui, tr(lang, "Loading SIP passwords…"));
-        } else if self.saving_settings {
-            supporting(ui, tr(lang, "Saving settings…"));
-        }
     }
 
     fn preview_card(&mut self, ui: &mut Ui, document: Option<&FaxDocument>) {
@@ -1044,6 +1157,7 @@ impl Desktop {
                         let attempt = &self.attempts[index];
                         if history_row(
                             ui,
+                            lang,
                             &attempt.document.name(),
                             &attempt.recipient,
                             attempt_status(lang, attempt),
@@ -1064,6 +1178,7 @@ impl Desktop {
                         });
                         if history_row(
                             ui,
+                            lang,
                             &attempt.summary.attempt.source_filename,
                             &saved_attempt_details(lang, &attempt.summary),
                             outcome_label(lang, outcome),
@@ -1149,25 +1264,36 @@ fn preview_page_size(max_width: f32, max_height: f32, ratio: f32) -> Vec2 {
 
 fn history_row(
     ui: &mut Ui,
+    lang: Language,
     title: &str,
     summary: &str,
     status: &str,
     outcome: Option<Outcome>,
     selected: bool,
 ) -> bool {
-    let clicked = ui
-        .add_sized(
-            [ui.available_width(), 30.0],
-            Button::new(RichText::new(title).strong())
-                .selected(selected)
-                .truncate(),
-        )
-        .clicked();
-    ui.horizontal_wrapped(|ui| {
-        status_label(ui, status, outcome);
-        supporting(ui, summary);
-    });
-    clicked
+    let palette = Palette::of(ui);
+    Frame::new()
+        .fill(if selected { palette.tint } else { palette.card })
+        .stroke(Stroke::new(
+            1.0,
+            if selected {
+                palette.accent
+            } else {
+                palette.line
+            },
+        ))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(10)
+        .show(ui, |ui| {
+            full_width(ui);
+            ui.add(egui::Label::new(RichText::new(title).size(14.0).strong()).truncate())
+                .on_hover_text(title);
+            status_label(ui, status, outcome);
+            supporting(ui, summary);
+            ui.add(Button::new(tr(lang, "View attempt details")).selected(selected))
+                .clicked()
+        })
+        .inner
 }
 
 fn status_label(ui: &mut Ui, label: &str, outcome: Option<Outcome>) {
@@ -1244,6 +1370,7 @@ fn text_field(ui: &mut Ui, title: &str, value: &mut String, password: bool) -> e
     ui.add(
         TextEdit::singleline(value)
             .password(password)
+            .margin(Margin::symmetric(6, 5))
             .desired_width(f32::INFINITY),
     )
     .labelled_by(label.id)
@@ -1429,24 +1556,90 @@ fn route_picker(ui: &mut Ui, lang: Language, id: &str, route: &mut crate::Route)
 }
 
 fn imprint_fields(ui: &mut Ui, lang: Language, imprint: &mut openfax::document::Imprint) {
-    use openfax::document::{Imprint, ImprintFont, ImprintMargins, ImprintPlacement};
-    text_field(ui, tr(lang, "Sender name"), &mut imprint.sender_name, false);
-    text_field(
+    imprint_templates(ui, lang, imprint);
+    ui.separator();
+    imprint_appearance(ui, lang, imprint);
+}
+
+fn profile_connection_fields(ui: &mut Ui, lang: Language, endpoint: &mut Endpoint) -> bool {
+    let identity_changed = profile_text_fields(
         ui,
-        tr(lang, "Sender fax number"),
-        &mut imprint.sender_phone,
-        false,
+        [
+            (tr(lang, "Sending profile name"), &mut endpoint.name),
+            (tr(lang, "Registrar IP (optional port)"), &mut endpoint.host),
+        ],
     );
-    for (label, value) in [
-        ("Fax header (left)", &mut imprint.header),
-        ("Fax header (center)", &mut imprint.header_center),
-        ("Fax header (right)", &mut imprint.header_right),
-        ("Fax footer (left)", &mut imprint.footer),
-        ("Fax footer (center)", &mut imprint.footer_center),
-        ("Fax footer (right)", &mut imprint.footer_right),
-    ] {
-        text_field(ui, tr(lang, label), value, false);
+    let mut username = |ui: &mut Ui| {
+        text_field(ui, tr(lang, "SIP username"), &mut endpoint.username, false).changed()
+    };
+    let mut password = |ui: &mut Ui| {
+        text_field(ui, tr(lang, "SIP password"), &mut endpoint.password, true).changed()
+    };
+    let (username_changed, password_changed) = if ui.available_width() >= 2.0 * PROFILE_COLUMN_WIDTH
+    {
+        ui.columns_const(|[left, right]| (username(left), password(right)))
+    } else {
+        (username(ui), password(ui))
+    };
+    endpoint.password_changed |= password_changed;
+    ui.checkbox(
+        &mut endpoint.session_only,
+        tr(lang, "Keep SIP password for this session only"),
+    );
+    supporting(
+        ui,
+        tr(lang, "Saved passwords go in the system credential store."),
+    );
+    identity_changed || username_changed || password_changed
+}
+
+fn profile_text_fields<const N: usize>(ui: &mut Ui, fields: [(&str, &mut String); N]) -> bool {
+    let mut changed = false;
+    if ui.available_width() >= PROFILE_COLUMN_WIDTH * N as f32 {
+        ui.columns_const(|columns: &mut [Ui; N]| {
+            for (column, (label, value)) in columns.iter_mut().zip(fields) {
+                changed |= text_field(column, label, value, false).changed();
+            }
+        });
+    } else {
+        for (label, value) in fields {
+            changed |= text_field(ui, label, value, false).changed();
+        }
     }
+    changed
+}
+
+fn imprint_templates(ui: &mut Ui, lang: Language, imprint: &mut openfax::document::Imprint) {
+    profile_text_fields(
+        ui,
+        [
+            (tr(lang, "Sender name"), &mut imprint.sender_name),
+            (tr(lang, "Sender fax number"), &mut imprint.sender_phone),
+        ],
+    );
+    ui.add_space(6.0);
+    profile_text_fields(
+        ui,
+        [
+            (tr(lang, "Fax header (left)"), &mut imprint.header),
+            (tr(lang, "Fax header (center)"), &mut imprint.header_center),
+            (tr(lang, "Fax header (right)"), &mut imprint.header_right),
+        ],
+    );
+    ui.add_space(6.0);
+    profile_text_fields(
+        ui,
+        [
+            (tr(lang, "Fax footer (left)"), &mut imprint.footer),
+            (tr(lang, "Fax footer (center)"), &mut imprint.footer_center),
+            (tr(lang, "Fax footer (right)"), &mut imprint.footer_right),
+        ],
+    );
+    supporting(ui, "$date  $time  $datetime  $timezone  $name_sender  $phone_sender  $name_dest  $phone_dest  $device  $cur_page / $total_page");
+}
+
+fn imprint_appearance(ui: &mut Ui, lang: Language, imprint: &mut openfax::document::Imprint) {
+    use openfax::document::{Imprint, ImprintFont, ImprintMargins, ImprintPlacement};
     let font = ui.label(tr(lang, "Header and footer font"));
     ComboBox::from_id_salt("imprint-font")
         .selected_text(imprint.font.label())
@@ -1520,7 +1713,6 @@ fn imprint_fields(ui: &mut Ui, lang: Language, imprint: &mut openfax::document::
             "Bei 0 % bleibt der Dokumentinhalt sichtbar. 50 % hellt dunkle Flächen unter dem Text auf.",
         ));
     }
-    supporting(ui, "$date  $time  $datetime  $timezone  $name_sender  $phone_sender  $name_dest  $phone_dest  $device  $cur_page / $total_page");
 }
 
 fn date_time_fields(ui: &mut Ui, lang: Language, style: &mut openfax::datetime::DateTimeStyle) {
@@ -1619,6 +1811,7 @@ pub(super) fn tr(lang: Language, english: &str) -> &str {
         "Transmission history" => "Übertragungsverlauf",
         "Open saved PDF reports or review the progress of this session’s transmissions." => "Gespeicherte PDF-Berichte öffnen oder den Verlauf dieser Sitzung ansehen.",
         "Open report" => "Bericht öffnen",
+        "View attempt details" => "Details zum Sendeversuch anzeigen",
         "Attempts" => "Sendeversuche",
         "Search by document or recipient" => "Nach Dokument oder Empfänger suchen",
         "Search history" => "Verlauf durchsuchen",
@@ -1647,6 +1840,17 @@ pub(super) fn tr(lang: Language, english: &str) -> &str {
         "Using fax audio (G.711)" => "Faxübertragung per Audio (G.711)",
         "Using T.38 fax relay" => "Faxübertragung per T.38",
         "SIP sending profiles" => "SIP-Sendeprofile",
+        "Connection" => "Verbindung",
+        "Test connection" => "Verbindung testen",
+        "Enter a valid registrar address, SIP username, and password to test the connection." => "Geben Sie zum Verbindungstest eine gültige Registrar-Adresse, einen SIP-Benutzernamen und ein Passwort ein.",
+        "Checks SIP registration with the current credentials." => "Prüft die SIP-Registrierung mit den aktuellen Zugangsdaten.",
+        "Testing SIP registration…" => "SIP-Registrierung wird geprüft …",
+        "SIP registration confirmed at" => "SIP-Registrierung bestätigt bei",
+        "Temporary contact removed" => "Temporärer Kontakt entfernt",
+        "Connection test failed." => "Verbindungstest fehlgeschlagen.",
+        "Waiting for the connection test to finish." => "Verbindungstest läuft. Bitte warten.",
+        "Header and footer" => "Kopf- und Fußzeile",
+        "Print appearance" => "Druckbild",
         "SIP password" => "SIP-Passwort",
         "Keep SIP password for this session only" => "SIP-Passwort nur für diese Sitzung behalten",
         "Saved passwords go in the system credential store." => "Gespeicherte Passwörter werden im Passwortspeicher des Systems abgelegt.",

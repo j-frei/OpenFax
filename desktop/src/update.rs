@@ -54,14 +54,33 @@ pub(crate) fn repository() -> String {
         .as_deref()
         .and_then(Path::parent)
         .and_then(crate::local::configured_update_repo);
-    choose_repository(override_repo.as_deref(), locator_repo.as_deref()).to_owned()
+    choose_repository(
+        override_repo.as_deref(),
+        locator_repo.as_deref(),
+        expected_repository(),
+    )
+    .to_owned()
 }
 
-fn choose_repository<'a>(override_repo: Option<&'a str>, locator_repo: Option<&'a str>) -> &'a str {
+pub(crate) fn expected_repository() -> &'static str {
+    option_env!("OPENFAX_BUILD_REPO")
+        .and_then(parse_repository)
+        .unwrap_or(DEFAULT_REPO)
+}
+
+pub(crate) fn repository_differs(repo: &str, expected: &str) -> bool {
+    !repo.eq_ignore_ascii_case(expected)
+}
+
+fn choose_repository<'a>(
+    override_repo: Option<&'a str>,
+    locator_repo: Option<&'a str>,
+    expected_repo: &'a str,
+) -> &'a str {
     override_repo
         .and_then(parse_repository)
         .or_else(|| locator_repo.and_then(parse_repository))
-        .unwrap_or(DEFAULT_REPO)
+        .unwrap_or(expected_repo)
 }
 
 fn parse_repository(value: &str) -> Option<&str> {
@@ -308,21 +327,25 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("config.json"),
-            r#"{"settings_path":123,"update_repo":"https://github.com/community/OpenFax/releases/"}"#,
+            r#"{"version":"0.3.0","settings_path":123,"update_repo":"https://github.com/community/OpenFax/releases/"}"#,
         )
         .unwrap();
         let locator = crate::local::configured_update_repo(directory.path()).unwrap();
         assert_eq!(
-            choose_repository(Some("my-fork/openfax"), Some(&locator)),
+            choose_repository(Some("my-fork/openfax"), Some(&locator), DEFAULT_REPO),
             "my-fork/openfax"
         );
         assert_eq!(
-            choose_repository(Some("https://wrong-host/OpenFax"), Some(&locator)),
+            choose_repository(
+                Some("https://wrong-host/OpenFax"),
+                Some(&locator),
+                DEFAULT_REPO
+            ),
             "community/OpenFax"
         );
         assert_eq!(
-            choose_repository(None, Some("github.com/a/b/issues")),
-            DEFAULT_REPO
+            choose_repository(None, Some("github.com/a/b/issues"), "fork/OpenFax"),
+            "fork/OpenFax"
         );
         assert_eq!(parse_repository("fork/releases"), Some("fork/releases"));
         assert_eq!(
@@ -338,6 +361,21 @@ mod tests {
         ] {
             assert_eq!(parse_repository(invalid), None);
         }
+    }
+
+    #[test]
+    fn warns_only_when_the_effective_repository_differs_from_the_build_origin() {
+        let expected = "fork/OpenFax";
+        let same = choose_repository(
+            Some("https://github.com/FORK/openfax/releases"),
+            None,
+            expected,
+        );
+        assert!(!repository_differs(same, expected));
+        let overridden = choose_repository(None, Some(DEFAULT_REPO), expected);
+        assert!(repository_differs(overridden, expected));
+        let fallback = choose_repository(Some("invalid"), None, expected);
+        assert!(!repository_differs(fallback, expected));
     }
 
     #[test]
@@ -447,9 +485,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_settings_enable_startup_checks_and_an_explicit_opt_out_round_trips() {
+    fn startup_checks_default_to_enabled_and_an_explicit_opt_out_round_trips() {
         use crate::local::Settings;
-        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        let mut settings: Settings = serde_json::from_str(r#"{"version":"0.3.0"}"#).unwrap();
         assert!(settings.updates_enabled());
         settings.check_for_updates = Some(false);
         let saved: Settings =

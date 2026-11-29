@@ -56,6 +56,39 @@ impl Updater {
 }
 
 impl Desktop {
+    pub(crate) fn update_channel_label(&self) -> String {
+        format!(
+            "{} · {}",
+            self.language().text("Stable", "Stabil"),
+            self.updater.repository,
+        )
+    }
+
+    fn render_update_origin_warning(&self, ui: &mut egui::Ui) {
+        let expected = update::expected_repository();
+        if !update::repository_differs(&self.updater.repository, expected) {
+            return;
+        }
+        let lang = self.language();
+        ui.label(
+            egui::RichText::new(lang.text(
+                "Warning: The update source differs from this build’s expected origin.",
+                "Warnung: Die Update-Quelle weicht vom erwarteten Ursprung dieses Builds ab.",
+            ))
+            .strong()
+            .color(ui.visuals().warn_fg_color),
+        );
+        ui.label(format!(
+            "{} {}",
+            lang.text("Expected repository:", "Erwartetes Repository:"),
+            expected
+        ));
+        ui.label(lang.text(
+            "Install only if you trust the configured repository to supply the replacement executable.",
+            "Installieren Sie das Update nur, wenn Sie dem konfigurierten Repository als Quelle für die neue Programmdatei vertrauen.",
+        ));
+    }
+
     pub(crate) fn check_for_updates(&mut self, ctx: &egui::Context) {
         if update::asset_name().is_none()
             || matches!(self.updater.status, Status::Checking)
@@ -75,7 +108,12 @@ impl Desktop {
     }
 
     fn start_update(&mut self, ctx: &egui::Context, release: update::Release) {
-        if self.running() || self.picker_open || self.deleting || self.saving_settings {
+        if self.running()
+            || self.connection_test.running()
+            || self.picker_open
+            || self.deleting
+            || self.saving_settings
+        {
             return;
         }
         self.updater.status = Status::Downloading;
@@ -98,8 +136,9 @@ impl Desktop {
         ui.label(format!(
             "OpenFax {} · {}",
             env!("CARGO_PKG_VERSION"),
-            self.updater.repository,
+            self.update_channel_label(),
         ));
+        self.render_update_origin_warning(ui);
         let supported = update::asset_name().is_some();
         ui.add_enabled_ui(supported, |ui| {
             ui.checkbox(
@@ -176,6 +215,7 @@ impl Desktop {
         }
         if !self.updater.prompt
             || self.running()
+            || self.connection_test.running()
             || self.saving_settings
             || self.picker_open
             || self.deleting
@@ -196,7 +236,8 @@ impl Desktop {
                 lang.text("Update available", "Update verfügbar"),
                 release.version,
             ));
-            ui.label(format!("github.com/{}", self.updater.repository));
+            ui.label(self.update_channel_label());
+            self.render_update_origin_warning(ui);
             ui.label(lang.text(
                 "OpenFax will download and verify the update, then restart. Save any settings changes before continuing. The current fax draft will be cleared. Administrator approval may be required.",
                 "OpenFax lädt das Update herunter, prüft es und startet dann neu. Bitte vorher geänderte Einstellungen speichern. Der aktuelle Faxentwurf wird verworfen. Gegebenenfalls sind Administratorrechte erforderlich.",

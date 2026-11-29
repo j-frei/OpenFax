@@ -1,95 +1,119 @@
 name: CI
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'AGENTS.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'AGENTS.md'
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type != 'tag' }}
+
 jobs:
-  test:
+  build:
     strategy:
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        include:
+          - os: ubuntu-24.04
+            shell: bash
+            platform: linux
+            release_dir: target/release
+          - os: windows-2025
+            shell: msys2 {0}
+            platform: windows
+            release_dir: target/x86_64-pc-windows-gnu/release
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      OPENFAX_BUILD_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo fetch --locked
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --offline --all-targets -- -D warnings
-      - if: runner.os == 'Windows'
-        run: cargo test --locked --offline
-      - if: runner.os == 'Linux'
+      - name: Check Rust formatting
+        if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libspandsp2t64
-          version="$(dpkg-query -W -f='${Version}' libspandsp2t64)"
-          case "$version" in 0.0.6*) ;; *) exit 1 ;; esac
-          export OPENFAX_SPANDSP_006="$(dpkg -L libspandsp2t64 | sed -n '/\/libspandsp\.so\.2$/p')"
-          test -f "$OPENFAX_SPANDSP_006"
-          cargo test --locked --offline -- --include-ignored
-      - run: cargo build --locked --offline --release
-  desktop:
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/build-spandsp.sh --fetch-only target/native
+          cargo fmt --check
+          cargo fmt --check --manifest-path desktop/Cargo.toml
       - if: runner.os == 'Windows'
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
+          # The pinned Rust windows-gnu target uses MSVCRT, as does MINGW64.
           msystem: MINGW64
           path-type: inherit
           install: curl make xz mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
-      - if: runner.os == 'Windows'
+      - name: Configure Windows GNU tools
+        if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          printf 'OPENFAX_NATIVE_BASH=%s\n' "$(cygpath -am /usr/bin/bash.exe)" >> "$GITHUB_ENV"
           windres="$MINGW_PREFIX/bin/windres.exe"
           test -x "$windres"
           printf 'WINDRES=%s\n' "$(cygpath -am "$windres")" >> "$GITHUB_ENV"
-          bash scripts/build-spandsp.sh --fetch-only target/native
+          printf 'CARGO_BUILD_TARGET=x86_64-pc-windows-gnu\n' >> "$GITHUB_ENV"
           rustup target add x86_64-pc-windows-gnu
-      - run: cargo fetch --locked
-      - run: cargo fetch --locked --manifest-path desktop/Cargo.toml
-      - run: cargo fmt --check --manifest-path desktop/Cargo.toml
-      - if: runner.os == 'Linux'
+      - name: Fetch locked Rust dependencies
         run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path desktop/Cargo.toml
+      - name: Build the static fax modem
+        env:
+          NATIVE_HOST: ${{ runner.os == 'Windows' && 'x86_64-w64-mingw32' || '' }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$NATIVE_HOST" ]]; then args+=("$NATIVE_HOST"); fi
+          bash scripts/build-spandsp.sh target/native "${args[@]}"
+      - name: Lint, test and build OpenFax
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --offline --all-targets -- -D warnings
           cargo clippy --locked --offline --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --offline --features static-spandsp -- --include-ignored
           cargo test --locked --offline --manifest-path desktop/Cargo.toml
-          cargo build --locked --offline --release --manifest-path desktop/Cargo.toml
           cargo build --locked --offline --release --features static-spandsp --bin OpenFax
-          for binary in desktop/target/release/OpenFax-Desktop target/release/OpenFax; do
+          cargo build --locked --offline --release --manifest-path desktop/Cargo.toml
+      - name: Verify Linux binary imports
+        if: runner.os == 'Linux'
+        run: |
+          for binary in target/release/OpenFax-Desktop target/release/OpenFax; do
             imports="$(readelf -d "$binary")"
             if grep -Ei 'NEEDED.*lib(tiff|spandsp)' <<< "$imports"; then exit 1; fi
           done
-      - if: runner.os == 'Windows'
+      - name: Verify Windows binary imports and icon
+        if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          cargo clippy --locked --offline --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --offline --target x86_64-pc-windows-gnu --features static-spandsp -- --include-ignored
-          cargo test --locked --offline --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml
-          cargo build --locked --offline --release --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml
-          cargo build --locked --offline --release --target x86_64-pc-windows-gnu --features static-spandsp --bin OpenFax
-          for binary in desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe target/x86_64-pc-windows-gnu/release/OpenFax.exe; do
+          for binary in target/x86_64-pc-windows-gnu/release/OpenFax{,-Desktop}.exe; do
             imports="$(objdump -p "$binary")"
             if grep -Ei 'DLL Name:.*(tiff|spandsp|jpeg|zlib|libgcc_s)' <<< "$imports"; then exit 1; fi
           done
-          imports="$(objdump -p desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe)"
           # The Windows shell reads the RT_GROUP_ICON resource (14) from the executable.
           grep -Eiq 'Entry: ID: 0x0*e, Value:' <<< "$imports"
       - name: Start the Windows desktop with software graphics
         if: runner.os == 'Windows'
+        shell: pwsh
         env:
           OPENFAX_WINDOWS_RENDERER: software
         run: |
-          $binary = 'desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe'
+          $binary = 'target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe'
           $app = Start-Process $binary -ArgumentList '--startup-smoke-test' -PassThru
           if (-not $app.WaitForExit(30000)) {
             $app.Kill()
@@ -99,39 +123,35 @@ jobs:
           if ($app.ExitCode -ne 0) {
             throw "OpenFax desktop startup failed with exit code $($app.ExitCode)"
           }
-      - name: Stage and verify Linux release assets
-        if: runner.os == 'Linux'
+      - name: Stage and verify release assets
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          RELEASE_DIR: ${{ matrix.release_dir }}
         run: |
-          bash scripts/stage-release.sh linux target/release-assets
-          target/release-assets/OpenFax --version
-          OPENFAX_RELEASE_ASSETS_DIR="$PWD/target/release-assets" cargo test --locked --offline \
-            --manifest-path desktop/Cargo.toml staged_desktop_asset_matches_release_contract -- --ignored
+          set -euo pipefail
+          bash scripts/stage-release.sh "$PLATFORM" target/release-assets "$RELEASE_DIR"
+          if [[ "$PLATFORM" == windows ]]; then
+            target/release-assets/OpenFax.exe --version
+            export OPENFAX_RELEASE_ASSETS_DIR="$(cygpath -aw target/release-assets)"
+          else
+            target/release-assets/OpenFax --version
+            export OPENFAX_RELEASE_ASSETS_DIR="$PWD/target/release-assets"
+          fi
+          cargo test --locked --offline --manifest-path desktop/Cargo.toml \
+            staged_desktop_asset_matches_release_contract -- --ignored
       - name: Package locked sources and third-party notices
-        if: >-
-          runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' ||
-          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))))
+        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag')
         run: bash scripts/package-source.sh target/release-assets
-      - name: Stage and verify Windows release assets
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: |
-          bash scripts/stage-release.sh windows target/release-assets
-          target/release-assets/OpenFax.exe --version
-          OPENFAX_RELEASE_ASSETS_DIR="$(cygpath -aw target/release-assets)" cargo test --locked --offline \
-            --target x86_64-pc-windows-gnu --manifest-path desktop/Cargo.toml staged_desktop_asset_matches_release_contract -- --ignored
-      - if: >-
-          github.event_name == 'workflow_dispatch' ||
-          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+      - if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: openfax-build-${{ runner.os }}
           path: target/release-assets/
           if-no-files-found: error
   package:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
-    needs: [test, desktop]
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    needs: build
     runs-on: ubuntu-24.04
     outputs:
       channel: ${{ steps.version.outputs.channel }}

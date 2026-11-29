@@ -248,7 +248,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
         let store = MemoryStore::default();
-        fs::write(&path, r#"{"endpoints":[{"password":"retired-plaintext"}]}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":"0.3.0","endpoints":[{"password":"retired-plaintext"}]}"#,
+        )
+        .unwrap();
         let mut settings = Settings::read(&path).unwrap();
         assert!(settings.endpoints[0].password.is_empty());
         settings.endpoints[0] = endpoint("example-secret");

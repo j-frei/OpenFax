@@ -8,10 +8,13 @@ use std::sync::OnceLock;
 const OVERRIDE: &str = "OPENFAX_SETTINGS_PATH";
 const LOCATOR: &str = "config.json";
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
+#[derive(serde::Deserialize)]
 pub(super) struct Locator {
+    #[serde(rename = "version", deserialize_with = "super::read_config_version")]
+    _version: String,
+    #[serde(default)]
     pub(super) settings_path: serde_json::Value,
+    #[serde(default)]
     pub(super) update_repo: serde_json::Value,
 }
 
@@ -161,7 +164,7 @@ mod tests {
         let directory = root.path();
         fs::write(
             directory.join(LOCATOR),
-            r#"{"settings_path":"portable/settings.json"}"#,
+            r#"{"version":"0.3.0","settings_path":"portable/settings.json"}"#,
         )
         .unwrap();
         let lookup = |name: &str| {
@@ -190,9 +193,11 @@ mod tests {
         }
         fs::write(
             directory.join(LOCATOR),
-            r#"{"settings_path":"config.json"}"#,
+            r#"{"version":"0.3.0","settings_path":"config.json"}"#,
         )
         .unwrap();
+        assert_eq!(resolve_override(None, Some(directory), lookup), None);
+        fs::write(directory.join(LOCATOR), r#"{"settings_path":"other.json"}"#).unwrap();
         assert_eq!(resolve_override(None, Some(directory), lookup), None);
         fs::write(directory.join(LOCATOR), "invalid JSON").unwrap();
         assert_eq!(resolve_override(None, Some(directory), lookup), None);

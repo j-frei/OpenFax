@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 || ! "$1" =~ ^(linux|windows)$ ]]; then
-    echo 'Usage: bash scripts/stage-release.sh linux|windows OUTPUT_DIR' >&2
+if [[ $# -lt 2 || $# -gt 3 || ! "$1" =~ ^(linux|windows)$ ]]; then
+    echo 'Usage: bash scripts/stage-release.sh linux|windows OUTPUT_DIR [SHARED_RELEASE_DIR]' >&2
     exit 2
 fi
 
@@ -11,12 +11,15 @@ output=$2
 mkdir -p "$output"
 
 if [[ "$platform" == windows ]]; then
-    cp desktop/target/x86_64-pc-windows-gnu/release/OpenFax-Desktop.exe \
-        target/x86_64-pc-windows-gnu/release/OpenFax.exe "$output/"
+    core=${3:-target/x86_64-pc-windows-gnu/release}
+    desktop=${3:-desktop/target/x86_64-pc-windows-gnu/release}
+    cp "$desktop/OpenFax-Desktop.exe" "$core/OpenFax.exe" "$output/"
     exit
 fi
 
-cp desktop/target/release/OpenFax-Desktop target/release/OpenFax "$output/"
+core=${3:-target/release}
+desktop=${3:-desktop/target/release}
+cp "$desktop/OpenFax-Desktop" "$core/OpenFax" "$output/"
 
 native=target/release-native-sources
 spandsp=spandsp_0.0.6+dfsg.orig.tar.xz

@@ -4,6 +4,10 @@
 
 In **Settings → SIP sending profiles**, add a named profile with the registrar IP address, optional port, username, and password. Save it, then choose a PDF, the profile, and the destination number in **Send**. Use **Advanced for this fax** to override the route, resolution, report language, or fax header and footer. The preview reflects imprint changes.
 
+The profile editor opens on **Connection**. Use **Header and footer** for sender details and templates, and **Print appearance** for the font, placement, margins, and backdrop. **Save settings** stays visible while you scroll.
+
+Use **Test connection** on **Connection** to check the current registrar and SIP credentials before saving or sending. A successful test confirms that the registrar accepted authentication and removed the temporary registration. The test uses SIP registration only.
+
 | Route | Behavior |
 | --- | --- |
 | Automatic | Starts over G.711 PCMA. Accepts a compatible peer-requested T.38 switch before fax training. Otherwise continues over audio in the same call. |
@@ -18,7 +22,7 @@ When the attempt finishes, open the report from the result screen or choose **Ne
 OpenFax uses the first valid settings location in this order.
 
 1. `OPENFAX_SETTINGS_PATH`
-2. `settings_path` in a `config.json` next to the executable, for example `{"settings_path":"profiles/settings.json"}`
+2. `settings_path` in a `config.json` next to the executable, for example `{"version":"0.3.1","settings_path":"profiles/settings.json"}`
 3. `$XDG_CONFIG_HOME/openfax/settings.json` or `~/.config/openfax/settings.json` on Linux, and `%APPDATA%\openfax\settings.json` on Windows
 
 Overrides expand `$NAME`, `${NAME}`, and `%NAME%`. Relative paths resolve next to the executable. The active path appears beside **Save settings**. Restart OpenFax after changing an override.
@@ -43,7 +47,7 @@ For example, put `$name_sender $datetime` on the left and `Page $cur_page / $tot
 
 ## History and reports
 
-Open the PDF report or archive folder from **History**. Search by filename or recipient and filter by outcome. Deleting an archived attempt permanently removes its bundle, including the archived source copy, report, images, and logs. **Delete matching attempts** uses the active filters across all pages. With no filters it becomes **Delete all results**. Both actions ask for confirmation.
+In **History**, choose **View attempt details** to see the outcome and actions for an attempt. Use **Open report** there to open the file. Search by filename or recipient and filter by outcome. Deleting an archived attempt permanently removes its bundle, including the archived source copy, report, images, and logs. **Delete matching attempts** uses the active filters across all pages. With no filters it becomes **Delete all results**. Both actions ask for confirmation.
 
 Change the archive location under **Settings → Language and archive**. The defaults are `$XDG_DATA_HOME/openfax/archive` or `~/.local/share/openfax/archive` on Linux, and `%LOCALAPPDATA%\openfax\archive` on Windows. See the [evidence recorded in an archive](design.md#archive-and-report-evidence).
 
@@ -51,7 +55,7 @@ Change the archive location under **Settings → Language and archive**. The def
 
 The desktop checks GitHub for stable releases on startup by default. Disable automatic checks or use **Check now** under **Settings → Software updates**. Install preview releases manually.
 
-OpenFax checks `OPENFAX_UPDATE_REPO`, then `update_repo` in the executable-adjacent `config.json`, then defaults to `j-frei/OpenFax`. Use a public `owner/repo` or a GitHub repository or releases URL. Restart after changing the override.
+OpenFax checks `OPENFAX_UPDATE_REPO`, then `update_repo` in the executable-adjacent `config.json`, then uses the build’s expected repository. CI embeds the repository that built the binary. Local builds default to `j-frei/OpenFax` and can set `OPENFAX_BUILD_REPO` at compile time. Use a public `owner/repo` or a GitHub repository or releases URL. Restart after changing a runtime override. The version and active channel appear at the lower left. Settings and the update confirmation show a warning when the active repository differs from the expected one.
 
 Installation requires confirmation. The updater waits for active sends, verifies the download size and SHA-256 against GitHub's asset metadata, then replaces the executable and restarts. A protected installation may prompt for administrator approval on Windows or graphical polkit authorization on Linux.
 

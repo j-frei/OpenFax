@@ -75,11 +75,15 @@ impl Default for Endpoint {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Settings {
-    #[serde(deserialize_with = "read_sip_profiles")]
+    #[serde(deserialize_with = "read_config_version")]
+    version: String,
+    #[serde(default, deserialize_with = "read_sip_profiles")]
     pub(crate) endpoints: Vec<Endpoint>,
+    #[serde(default)]
     pub(crate) archive_root: PathBuf,
     pub(crate) gui_language: Option<openfax::archive::Language>,
     pub(crate) report_language: Option<openfax::archive::Language>,
@@ -90,10 +94,37 @@ pub(crate) struct Settings {
     date_time: Option<DateTimeStyle>,
     #[serde(skip_serializing)]
     report: Option<openfax::archive::ReportStyle>,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     registrar: String,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     username: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: CURRENT_VERSION.into(),
+            endpoints: Vec::new(),
+            archive_root: PathBuf::new(),
+            gui_language: None,
+            report_language: None,
+            fax_date_time: None,
+            report_date_time: None,
+            check_for_updates: None,
+            date_time: None,
+            report: None,
+            registrar: String::new(),
+            username: String::new(),
+        }
+    }
+}
+
+fn read_config_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let version = String::deserialize(deserializer)?;
+    semver::Version::parse(&version).map_err(serde::de::Error::custom)?;
+    Ok(version)
 }
 
 // Read the discriminator before decoding the route of an old profile.
@@ -165,7 +196,8 @@ impl Settings {
         }
     }
 
-    fn write(&self, path: &Path) -> io::Result<()> {
+    fn write(&mut self, path: &Path) -> io::Result<()> {
+        self.version = CURRENT_VERSION.into();
         let parent = path.parent().expect("settings path has a parent");
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(&mut file, self)?;
@@ -478,6 +510,7 @@ mod tests {
     fn migrates_shared_clock_without_overwriting_new_settings() {
         let mut settings: Settings = serde_json::from_str(
             r#"{
+                "version": "0.3.0",
                 "date_time": {"zone":"local","date":"day_month_year","time":"hours12"},
                 "report_date_time": {"zone":"utc"}
             }"#,
@@ -503,6 +536,7 @@ mod tests {
     fn migrates_old_endpoints_without_saving_the_modem_path_or_password() {
         let mut settings: Settings = serde_json::from_str(
             r#"{
+            "version":"0.3.0",
             "registrar":"192.0.2.1",
             "username":"fax",
             "capi_host":"192.0.2.2",
@@ -540,5 +574,21 @@ mod tests {
             Some(openfax::archive::Language::German)
         );
         assert!(!output.contains("historical report branding"));
+    }
+
+    #[test]
+    fn requires_a_version_and_stamps_the_current_version_on_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        assert_eq!(Settings::read(&path).unwrap().version, CURRENT_VERSION);
+        for json in [r#"{}"#, r#"{"version":"invalid"}"#] {
+            fs::write(&path, json).unwrap();
+            assert!(Settings::read(&path).is_err());
+        }
+        fs::write(&path, r#"{"version":"0.3.0"}"#).unwrap();
+        let mut settings = Settings::read(&path).unwrap();
+        assert_eq!(settings.version, "0.3.0");
+        settings.write(&path).unwrap();
+        assert_eq!(Settings::read(&path).unwrap().version, CURRENT_VERSION);
     }
 }
